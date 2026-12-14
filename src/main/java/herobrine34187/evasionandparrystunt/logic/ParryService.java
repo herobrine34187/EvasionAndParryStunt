@@ -9,7 +9,7 @@ import herobrine34187.evasionstuntcore.api.InvulnerabilityApi;
 import herobrine34187.evasionstuntcore.api.StuntApi;
 import herobrine34187.evasionstuntcore.api.StuntKind;
 import net.minecraft.server.level.ServerLevel;
-import net.minecraft.server.level.ServerPlayer;
+import net.minecraft.world.entity.LivingEntity;
 import net.minecraft.sounds.SoundEvent;
 import net.minecraft.sounds.SoundSource;
 import net.minecraft.world.item.ItemStack;
@@ -25,6 +25,9 @@ import net.minecraft.world.phys.Vec3;
  * <p>2026-12-10 决定：弹反**成功不进冷却**。只有自然到期的窗口才计 {@code parry.cooldown_ticks}；
  * 窗口关闭后 {@code parry.spam_window_ticks} 内再次开窗会被缩短为 {@code parry.penalized_window_ticks}。
  *
+ * <p>Changed 2026-12-14 (round 9): generalized from ServerPlayer to LivingEntity.
+ * <p>2026-12-14 变更（第 9 轮）：由 ServerPlayer 泛化为 LivingEntity。
+ *
  * <p>Created 2026-12-10.
  * <p>2026-12-10 创建。
  */
@@ -38,7 +41,7 @@ public final class ParryService {
      * Open a parry window (right-click with a parry-capable item). Returns false when nothing happens.
      * 开启弹反窗口（右击带可用弹反装备时）。什么都不做时返回 false。
      */
-    public static boolean openWindow(ServerPlayer player) {
+    public static boolean openWindow(LivingEntity player) {
         EpsConfig cfg = EpsConfig.INSTANCE;
         if (!cfg.parryEnabled.get()) {
             return false;
@@ -97,7 +100,7 @@ public final class ParryService {
      * <p>Changed 2026-12-10: HOLD mode removed at the user's request.
      * <p>2026-12-10 变更：按用户要求移除 HOLD 模式。
      */
-    public static void tick(ServerPlayer player) {
+    public static void tick(LivingEntity player) {
         CombatState st = player.getData(ModAttachments.COMBAT_STATE.get());
         long now = player.level().getGameTime();
 
@@ -131,7 +134,7 @@ public final class ParryService {
      * <p>Caller must already have checked that the event was not cancelled by P1's i-frames.
      * <p>调用方必须已经确认该事件没有被 P1 的无敌帧取消。
      */
-    public static boolean tryParry(ServerPlayer player, net.minecraft.world.damagesource.DamageSource source,
+    public static boolean tryParry(LivingEntity player, net.minecraft.world.damagesource.DamageSource source,
                                    net.minecraft.world.entity.LivingEntity hurtEntity) {
         EpsConfig cfg = EpsConfig.INSTANCE;
         CombatState st = player.getData(ModAttachments.COMBAT_STATE.get());

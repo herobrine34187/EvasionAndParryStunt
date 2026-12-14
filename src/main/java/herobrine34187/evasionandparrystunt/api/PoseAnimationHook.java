@@ -1,6 +1,6 @@
 package herobrine34187.evasionandparrystunt.api;
 
-import net.minecraft.world.entity.player.Player;
+import net.minecraft.world.entity.LivingEntity;
 import net.minecraft.world.phys.Vec3;
 
 /**
@@ -23,18 +23,18 @@ import net.minecraft.world.phys.Vec3;
  */
 public interface PoseAnimationHook {
     /** A roll started. / 翻滚开始。 */
-    default void onRollStart(Player player, Vec3 dir, int durationTicks) {
+    default void onRollStart(LivingEntity actor, Vec3 dir, int durationTicks) {
     }
 
     /** Called every server tick while a roll/dodge is running. / 翻滚/闪避期间的每个服务端 tick。 */
-    default void onRollTick(Player player, int elapsedTicks, int durationTicks) {
+    default void onRollTick(LivingEntity actor, int elapsedTicks, int durationTicks) {
     }
 
     /** The roll was converted into a dodge by a hit. / 翻滚因受击转化为闪避。 */
-    default void onDodgeConverted(Player player, Vec3 dir, int durationTicks) {
+    default void onDodgeConverted(LivingEntity actor, Vec3 dir, int durationTicks) {
     }
 
     /** The action ended (naturally or by cancellation). / 动作结束（自然结束或被中断）。 */
-    default void onActionEnd(Player player) {
+    default void onActionEnd(LivingEntity actor) {
     }
 }

@@ -9,10 +9,11 @@ import org.apache.commons.lang3.tuple.Pair;
  * TOML config: every gameplay number of P2 (P1 owns only switches and limits).
  * TOML 配置：P2 的全部玩法数值（P1 只管开关与上限）。
  *
- * <p>Created 2026-12-10 with the numbers agreed for P2: roll 10t/3.5 blocks/uniform,
- * hit-converted dodge 16t/4 blocks/logarithmic x(t), parry 8t window without success cooldown.
- * <p>2026-12-10 创建，数值取自 P2 的定稿：翻滚 10t/3.5 格/匀速、
- * 受击转化的闪避 16t/4 格/对数 x(t)、弹反窗口 8t 且成功后不进冷却。
+ * <p>Created 2026-12-10; reworked 2026-12-14 (round 6): roll = judgment frames + invulnerable frames with a
+ * player-speed-relative curve, dodge = the same curve + 0.8, ramp slowdown parameters added, role of the
+ * "first press" window removed.
+ * <p>2026-12-10 创建；2026-12-14 重做（第 6 轮）：翻滚=判定帧+无敌帧并使用相对玩家速度的曲线，
+ * 闪避=同样的曲线 +0.8，新增坡道减速参数，移除"首按窗口"语义。
  */
 public final class EpsConfig {
     public static final ModConfigSpec SPEC;
@@ -26,20 +27,20 @@ public final class EpsConfig {
 
     // ---- roll ----
     public final ModConfigSpec.BooleanValue rollEnabled;
-    public final ModConfigSpec.IntValue rollDurationTicks;
+    public final ModConfigSpec.IntValue rollJudgmentTicks;
     public final ModConfigSpec.IntValue rollInvulnTicks;
     public final ModConfigSpec.IntValue rollCooldownTicks;
-    public final ModConfigSpec.DoubleValue rollTotalDistance;
-    public final ModConfigSpec.BooleanValue rollDisplaceInAir;
+    public final ModConfigSpec.DoubleValue rollExtraSpeed;
 
     // ---- hit-converted dodge ----
     public final ModConfigSpec.BooleanValue dodgeEnabled;
-    public final ModConfigSpec.IntValue dodgeConvertWindowTicks;
     public final ModConfigSpec.IntValue dodgeDurationTicks;
-    public final ModConfigSpec.DoubleValue dodgeInitialSpeed;
-    public final ModConfigSpec.DoubleValue dodgeEndSpeed;
-    public final ModConfigSpec.DoubleValue dodgeMaxTotalDistance;
+    public final ModConfigSpec.DoubleValue dodgeExtraSpeed;
     public final ModConfigSpec.IntValue dodgeCooldownTicks;
+
+    // ---- ramp slope adjustment ----
+    public final ModConfigSpec.IntValue rampDeltaT;
+    public final ModConfigSpec.DoubleValue rampDeltaK;
 
     // ---- parry ----
     public final ModConfigSpec.BooleanValue parryEnabled;
@@ -73,59 +74,63 @@ public final class EpsConfig {
         rollEnabled = b.comment("Enable the roll action.")
                 .comment("是否启用翻滚。")
                 .define("enabled", true);
-        rollDurationTicks = b.comment("Roll action length in ticks.")
-                .comment("翻滚动作时长（tick）。")
-                .defineInRange("duration_ticks", 10, 1, 100);
-        rollInvulnTicks = b.comment("Invulnerability granted at roll start (P1 mechanism).")
-                .comment("翻滚开始时授予的无敌刻数（机制在 P1）。")
-                .defineInRange("invuln_ticks", 8, 0, 100);
+        // Reworked 2026-12-14 (round 6): a roll is now 10 judgment frames + 12 invulnerable frames,
+        // and the displacement is a speed curve relative to the player's own speed instead of a fixed distance.
+        // 2026-12-14 重做（第 6 轮）：翻滚改为 10 判定帧 + 12 无敌帧，位移改为相对玩家自身速度的曲线，不再固定距离。
+        rollJudgmentTicks = b.comment("Judgment frames at the start of a roll: the player's velocity is untouched,",
+                        "there is no animation; damage from another living entity converts the roll into a dodge.")
+                .comment("翻滚开头的判定帧：不干预玩家速度、无动画；受到其他活体伤害会转为闪避。")
+                // Changed 2026-12-14 (round 7): default judgment frames 10 -> 4 (user: better feel in play).
+                // 2026-12-14 变更（第 7 轮）：判定帧默认 10 -> 4（用户实测手感更好）。
+                .defineInRange("judgment_ticks", 4, 1, 100);
+        rollInvulnTicks = b.comment("Invulnerable frames after the judgment frames: roll animation, movement curve and i-frames.")
+                .comment("判定帧之后的无敌帧：翻滚动画、速度曲线与无敌都在这一段。")
+                .defineInRange("invuln_ticks", 12, 1, 100);
         rollCooldownTicks = b.comment("Cooldown counted from the END of the action.")
                 .comment("冷却，从动作结束起算。")
                 .defineInRange("cooldown_ticks", 10, 0, 400);
-        rollTotalDistance = b.comment("Total horizontal displacement in blocks; speed is uniform over the action.")
-                .comment("水平总位移（格）；动作期间匀速。")
-                .defineInRange("total_distance", 3.5D, 0.0D, 32.0D);
-        rollDisplaceInAir = b.comment("Allow horizontal displacement when the roll starts mid-air.")
-                .comment("空中起滚时是否允许水平位移。")
-                .define("displace_in_air", false);
+        rollExtraSpeed = b.comment("Roll speed curve: first invulnerable tick = (player horizontal speed at judgment end + extra_speed),",
+                        "linear decay back to that speed over the invulnerable frames.")
+                .comment("翻滚速度曲线：无敌帧第一 tick = 判定帧结束时玩家水平速度 + extra_speed，之后线性衰减回该速度。")
+                .defineInRange("extra_speed", 0.25D, 0.0D, 8.0D);
         b.pop();
 
-        b.comment("Dodge that replaces a roll when the player is hit during the first ticks of the roll.")
-                .comment("翻滚前几刻被打中时，本次翻滚转化成的闪避。")
+        b.comment("Dodge converted from a roll when hit during the judgment frames.")
+                .comment("翻滚判定帧内受击转化出的闪避。")
                 .push("dodge");
         dodgeEnabled = b.comment("Enable the hit-converted dodge.")
                 .comment("是否启用受击转化闪避。")
                 .define("enabled", true);
-        dodgeConvertWindowTicks = b.comment("A hit during this many ticks after the roll key press converts the roll.",
-                        "Raised 4 -> 6 on 2026-12-10 because the 4-tick window felt too short in play.")
-                .comment("翻滚键按下后该刻数内被击中即转化。",
-                        "2026-12-10 由 4 提到 6：实测 4 tick 的窗口太短。")
-                .defineInRange("convert_window_ticks", 6, 1, 40);
-        dodgeDurationTicks = b.comment("Dodge action length in ticks.")
-                .comment("闪避动作时长（tick）。")
+        dodgeDurationTicks = b.comment("Dodge action length in ticks (all of it is invulnerable).")
+                .comment("闪避动作时长（tick），全程无敌。")
                 .defineInRange("duration_ticks", 16, 1, 100);
-        // Changed 2026-12-10: displacement is no longer configured; the speed curve + duration decide it.
-        // 2026-12-10 变更：不再配置总位移，由速度曲线 + 动作时长决定。
-        dodgeInitialSpeed = b.comment("Speed of the first dodge tick in blocks per tick (the curve then decays linearly).",
-                        "Keep this low enough to stay far below vanilla's 'moved too quickly' limit (~10 blocks/tick).",
-                        "Default 0.4 = 8 blocks/s (vanilla sprint is ~5.6 blocks/s).")
-                .comment("闪避第一个 tick 的速度（格/tick），之后按直线衰减。",
-                        "请保持在原版 'moved too quickly' 上限（约 10 格/tick）之下足够远。",
-                        "默认 0.4 = 8 格/秒（原版疾跑约 5.6 格/秒）。")
-                .defineInRange("initial_speed", 0.4D, 0.05D, 2.0D);
-        dodgeEndSpeed = b.comment("Speed of the last dodge tick in blocks per tick (must be <= initial_speed).",
-                        "Total distance = duration_ticks * (initial_speed + end_speed) / 2.")
-                .comment("闪避最后一个 tick 的速度（格/tick），应不大于 initial_speed。",
-                        "总位移 = duration_ticks * (initial_speed + end_speed) / 2。")
-                .defineInRange("end_speed", 0.1D, 0.0D, 2.0D);
-        dodgeMaxTotalDistance = b.comment("Safety valve: soft cap of the total dodge distance in blocks.",
-                        "The curve is scaled down when duration * average speed exceeds this value.")
-                .comment("安全阀：闪避总位移的软上限（格）。",
-                        "当 时长*平均速度 超过该值时，整条速度曲线按比例缩小。")
-                .defineInRange("max_total_distance", 10.0D, 0.5D, 32.0D);
+        dodgeExtraSpeed = b.comment("Dodge speed curve: first tick = (player horizontal speed before trigger + extra_speed),",
+                        "linear decay back to that speed over the dodge; no total-distance cap.")
+                .comment("闪避速度曲线：第一 tick = 触发前玩家水平速度 + extra_speed，之后线性衰减回该速度；无总位移软上限。")
+                .defineInRange("extra_speed", 0.8D, 0.0D, 8.0D);
         dodgeCooldownTicks = b.comment("Shortened cooldown after a converted dodge.")
                 .comment("转化闪避后的缩短冷却。")
                 .defineInRange("cooldown_ticks", 4, 0, 400);
+        b.pop();
+
+        // Added 2026-12-14 (round 6): ramp slowdown. While the action runs (judgment frames included), the
+        // collision-box bottom Y is compared with the value at the judgment start; a rise > 0.5 makes the
+        // speed slope steeper (slope - deltaK), a drop < -0.5 makes it flatter (slope + deltaK) for deltaT ticks.
+        // 2026-12-14 新增（第 6 轮）：坡道减速。动作期间（含判定帧）拿碰撞箱底 Y 与判定帧开始时的值比较；
+        // 上升 >0.5 让斜率更陡（斜率 - deltaK），下降 < -0.5 让斜率更缓（斜率 + deltaK），持续 deltaT 个 tick。
+        b.comment("Ramp slowdown parameters.")
+                .comment("坡道减速参数。")
+                .push("ramp");
+        rampDeltaT = b.comment("How many ticks the adjusted slope lasts (the trigger tick counts). Default 5.")
+                .comment("斜率修正持续的刻数（触发那一 tick 计入）。默认 5。")
+                .defineInRange("delta_t", 5, 1, 12);
+        rampDeltaK = b.comment("Slope adjustment magnitude, unit blocks/second^2.",
+                        "Up: slope - deltaK; down: slope + deltaK. Default 10 = 0.025 blocks/tick^2.",
+                        "Stored in blocks/second^2 because 10 blocks/tick^2 would zero the speed in one tick.")
+                .comment("斜率修正量，单位 格/秒²。",
+                        "上升：斜率 - deltaK；下降：斜率 + deltaK。默认 10 = 0.025 格/tick²。",
+                        "用 格/秒² 存储：若按 格/tick² 解释，10 会让速度在一 tick 内归零。")
+                .defineInRange("delta_k", 10.0D, 0.0D, 10000.0D);
         b.pop();
 
         b.comment("Parry numbers.")
@@ -211,10 +216,11 @@ public final class EpsConfig {
                 .comment("按键行为。")
                 .push("input");
         rollConflictMode = b.comment("NONE = single press, DOUBLE_TAP = double tap only, DISABLED = off.",
-                        "Default DOUBLE_TAP because the roll key shares Left Ctrl with vanilla sprint.")
+                        "Default NONE since 2026-12-14 (single press; Ctrl compatibility dropped: if the key is",
+                        "still bound to Left Ctrl, vanilla sprint and the roll both trigger, which is intended).")
                 .comment("NONE=单击触发，DOUBLE_TAP=仅双击触发，DISABLED=关闭。",
-                        "默认 DOUBLE_TAP，因为翻滚键与原版疾跑共用左 Ctrl。")
-                .define("roll_conflict_mode", "DOUBLE_TAP");
+                        "2026-12-14 起默认 NONE（单按；舍弃左 Ctrl 兼容性：键位仍是左 Ctrl 时原版疾跑与翻滚会同时触发，这是预期行为）。")
+                .define("roll_conflict_mode", "NONE");
         doubleTapWindowTicks = b.comment("Maximum ticks between the two presses of a double tap.",
                         "Raised 4 -> 6 on 2026-12-10 because a 4-tick (200 ms) double tap is hard to hit.")
                 .comment("双击两下之间允许的最大刻数。",

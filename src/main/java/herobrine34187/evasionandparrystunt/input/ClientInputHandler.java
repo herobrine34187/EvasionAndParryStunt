@@ -31,6 +31,8 @@ public final class ClientInputHandler {
     /** Cached, upper-cased conflict mode; re-read only when the config string changes. / 缓存的大写冲突模式，仅在配置变化时重读。 */
     private static String cachedModeRaw = null;
     private static String cachedMode = "DOUBLE_TAP";
+    /** Player yaw captured at the first press of a pending double tap (see roll request). / 待定双击的首按时刻玩家 yaw。 */
+    private static float firstPressYaw = 0.0F;
 
     private ClientInputHandler() {
     }
@@ -67,19 +69,23 @@ public final class ClientInputHandler {
             return;
         }
         if ("NONE".equals(mode)) {
-            requestRoll(player, 0);
+            requestRoll(player, player.getYRot());
             return;
         }
 
-        // DOUBLE_TAP (default): two presses inside the window, then the pending press is consumed.
-        // DOUBLE_TAP（默认）：窗口内两次按下，然后消耗掉待定的首按。
+        // DOUBLE_TAP (optional since 2026-12-14): two presses inside the window, then the pending press is consumed.
+        // DOUBLE_TAP（2026-12-14 起为可选项）：窗口内两次按下，然后消耗掉待定的首按。
         int window = EpsConfig.INSTANCE.doubleTapWindowTicks.get();
         if (clientTick - lastPressTick <= window) {
-            int firstPressAge = clientTick - lastPressTick;
+            float yawAtFirstPress = firstPressYaw;
             lastPressTick = -1000;
-            requestRoll(player, firstPressAge);
+            requestRoll(player, yawAtFirstPress);
         } else {
             lastPressTick = clientTick;
+            // Facing at the FIRST press: the dodge variant is classified against this yaw (user 2026-12-14).
+            // 第一次按下时的朝向：闪避变体按这个 yaw 分类（用户 2026-12-14）。
+            // Added 2026-12-14 (round 3) / 2026-12-14 新增（第 3 轮）。
+            firstPressYaw = player.getYRot();
         }
     }
 
@@ -126,10 +132,10 @@ public final class ClientInputHandler {
 
     /**
      * Send the roll request with the direction implied by the current movement keys.
-     * {@code firstPressAge} lets the server anchor the dodge conversion window at the first key press.
-     * 发送翻滚请求，方向取自当前移动键；{@code firstPressAge} 让服务端把闪避转化窗口锚定在第一次按下。
+     * {@code firstPressYaw} is the player's yaw at the first press; the server uses it to classify the pose variant.
+     * 发送翻滚请求，方向取自当前移动键；{@code firstPressYaw} 是第一次按下时的朝向，服务端用它给姿态变体分类。
      */
-    private static void requestRoll(LocalPlayer player, int firstPressAge) {
+    private static void requestRoll(LocalPlayer player, float firstPressYaw) {
         float yaw = player.getYRot();
         double strafe = player.input.leftImpulse;
         double forward = player.input.forwardImpulse;
@@ -147,8 +153,8 @@ public final class ClientInputHandler {
             dx = 0.0D;
             dz = 0.0D;
         }
-        PacketDistributor.sendToServer(new RollRequestPayload((float) dx, (float) dz, firstPressAge));
-        EvasionAndParryStunt.LOG.debug("[EvasionAndParryStunt] roll requested dir=({}, {}) firstPressAge={}",
-                dx, dz, firstPressAge);
+        PacketDistributor.sendToServer(new RollRequestPayload((float) dx, (float) dz, firstPressYaw));
+        EvasionAndParryStunt.LOG.debug("[EvasionAndParryStunt] roll requested dir=({}, {}) firstPressYaw={}",
+                dx, dz, firstPressYaw);
     }
 }

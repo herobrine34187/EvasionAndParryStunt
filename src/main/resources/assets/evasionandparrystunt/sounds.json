@@ -12,6 +12,15 @@
     "subtitle": "sound.evasionandparrystunt.roll_end",
     "sounds": [
       {
+        "name": "minecraft:entity.generic.big_fall",
+        "type": "event"
+      }
+    ]
+  },
+  "dodge_end": {
+    "subtitle": "sound.evasionandparrystunt.dodge_end",
+    "sounds": [
+      {
         "name": "minecraft:entity.generic.small_fall",
         "type": "event"
       }

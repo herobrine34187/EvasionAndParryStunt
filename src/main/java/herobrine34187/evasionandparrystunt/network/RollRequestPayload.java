@@ -6,21 +6,24 @@ import net.minecraft.network.codec.StreamCodec;
 import net.minecraft.network.protocol.common.custom.CustomPacketPayload;
 
 /**
- * Client -&gt; server: the player asked for a roll (double tap detected locally).
- * 客户端 -&gt; 服务端：玩家请求翻滚（本机检测到双击）。
+ * Client -&gt; server: the player asked for a roll (single press or double tap detected locally).
+ * 客户端 -&gt; 服务端：玩家请求翻滚（本机检测到单按或双击）。
  *
  * <p>Only the intent travels; whether a roll actually starts is decided by the server.
  * <p>只发送意图；是否真正翻滚由服务端决定。
  *
- * <p>{@code firstPressAge} = ticks elapsed since the FIRST press of the double tap, so the server can
- * measure the dodge conversion window from that press instead of from the (later) action start.
- * <p>{@code firstPressAge} = 双击中**第一次按下**距今的 tick 数，服务端据此把闪避转化窗口
- * 锚定在那次按下，而不是更晚的动作开始刻。
+ * <p>{@code firstPressYaw} = the player's yaw at the FIRST press. The pose variant (front/right/back/left)
+ * is classified against this facing, not against whatever the player is looking at when the hit lands
+ * (user 2026-12-14).
+ * <p>{@code firstPressYaw} = 第一次按下那一刻玩家的 yaw。姿态变体（前/右/后/左）按这个朝向分类，
+ * 而不是按被打中瞬间玩家看向哪里（用户 2026-12-14）。
  *
- * <p>Created 2026-12-10; {@code firstPressAge} added 2026-12-10 (protocol 1 -&gt; 2).
- * <p>2026-12-10 创建；同日新增 {@code firstPressAge}（协议 1 -&gt; 2）。
+ * <p>Protocol 8 (2026-12-14): {@code firstPressAge} removed — the dodge conversion window is now the
+ * 10-tick judgment phase counted from the action start, not from the first key press.
+ * <p>协议 8（2026-12-14）：移除 {@code firstPressAge}——闪避转化窗口现在是动作开始起的
+ * 10 tick 判定帧，不再从第一次按键算起。
  */
-public record RollRequestPayload(float dirX, float dirZ, int firstPressAge) implements CustomPacketPayload {
+public record RollRequestPayload(float dirX, float dirZ, float firstPressYaw) implements CustomPacketPayload {
     public static final CustomPacketPayload.Type<RollRequestPayload> TYPE =
             new CustomPacketPayload.Type<>(EvasionAndParryStunt.rl("roll_request"));
 
@@ -28,9 +31,9 @@ public record RollRequestPayload(float dirX, float dirZ, int firstPressAge) impl
             (buf, payload) -> {
                 buf.writeFloat(payload.dirX);
                 buf.writeFloat(payload.dirZ);
-                buf.writeVarInt(Math.max(0, payload.firstPressAge));
+                buf.writeFloat(payload.firstPressYaw);
             },
-            buf -> new RollRequestPayload(buf.readFloat(), buf.readFloat(), buf.readVarInt())
+            buf -> new RollRequestPayload(buf.readFloat(), buf.readFloat(), buf.readFloat())
     );
 
     @Override

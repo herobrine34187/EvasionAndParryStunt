@@ -7,7 +7,6 @@ import herobrine34187.evasionandparrystunt.logic.ParryService;
 import herobrine34187.evasionandparrystunt.logic.RollService;
 import herobrine34187.evasionandparrystunt.state.CombatState;
 import herobrine34187.evasionandparrystunt.state.ModAttachments;
-import herobrine34187.evasionstuntcore.api.event.IncomingDamageCancelledEvent;
 import net.minecraft.server.level.ServerPlayer;
 import net.minecraft.world.entity.player.Player;
 import net.neoforged.bus.api.EventPriority;
@@ -34,6 +33,15 @@ public final class ServerHandlers {
     private ServerHandlers() {
     }
 
+    /**
+     * Non-player actors that queued deferred parry work this tick (deflections / counters). Applied at the end
+     * of the server tick just like the players' queue.
+     * 本 tick 排了延迟弹反工作（偏转/反制）的非玩家行动者。与玩家的队列一样在服务端 tick 末执行。
+     * Added 2026-12-14 (round 11) / 2026-12-14 新增（第 11 轮）。
+     */
+    private static final java.util.Set<net.minecraft.world.entity.LivingEntity> PENDING_NON_PLAYERS =
+            java.util.Collections.newSetFromMap(new java.util.IdentityHashMap<>());
+
     /** Drive per-player state machines. / 驱动每玩家的状态机。 */
     public static void onPlayerTick(PlayerTickEvent.Post event) {
         if (!(event.getEntity() instanceof ServerPlayer player)) {
@@ -49,7 +57,12 @@ public final class ServerHandlers {
 
     /** Roll-to-dodge conversion (on an i-frame block) and parry (on physical damage). / 翻滚转闪避（被无敌挡下时）与弹反（物理伤害时）。 */
     public static void onIncomingDamage(LivingIncomingDamageEvent event) {
-        if (!(event.getEntity() instanceof ServerPlayer player)) {
+        // Generalized 2026-12-14 (round 9): any LivingEntity (players and AI alike).
+        // 2026-12-14 泛化（第 9 轮）：任意 LivingEntity（玩家与 AI 一视同仁）。
+        if (!(event.getEntity() instanceof net.minecraft.world.entity.LivingEntity player)) {
+            return;
+        }
+        if (!(player.level() instanceof net.minecraft.server.level.ServerLevel)) {
             return;
         }
         try {
@@ -79,12 +92,22 @@ public final class ServerHandlers {
             }
 
             if (event.isCanceled()) {
-                // Cancelled before us: nothing left to do here. The roll-to-dodge conversion moved to
-                // P1's IncomingDamageCancelledEvent (see onDamageCancelled), which also tells us whether
-                // P1's own i-frames were the cause.
-                // 已被取消：这里不用再处理。翻滚转闪避已迁到 P1 的 IncomingDamageCancelledEvent
-                // （见 onDamageCancelled），那里还能知道是否由 P1 自己的无敌帧挡下。
-                // Changed 2026-12-14 / 2026-12-14 变更。
+                // Cancelled before us: nothing left to do here. A roll's judgment frames are NOT invulnerable
+                // any more (2026-12-14 round 6), so the conversion is handled below before the parry.
+                // 已被取消：这里不用再处理。翻滚判定帧不再是无敌的（2026-12-14 第 6 轮），
+                // 转化为闪避的处理在下面、弹反之前完成。
+                return;
+            }
+
+            // Dodge conversion wins over the parry window (user 2026-12-14): damage from another living entity
+            // during the roll's judgment frames turns the roll into a dodge and cancels that damage.
+            // 闪避优先于弹反窗口（用户 2026-12-14）：判定帧内来自其他活体的伤害会把翻滚转为闪避并取消该伤害。
+            // Added 2026-12-14 (round 6) / 2026-12-14 新增（第 6 轮）。
+            if (RollService.tryConvertOnJudgmentDamage(player, event.getSource())) {
+                event.setCanceled(true);
+                EvasionAndParryStunt.LOG.debug(
+                        "[EvasionAndParryStunt] judgment hit -> dodge, damage cancelled src={} amount={}",
+                        event.getSource().getMsgId(), event.getAmount());
                 return;
             }
 
@@ -96,6 +119,12 @@ public final class ServerHandlers {
             // Fixed 2026-12-10 / 2026-12-10 修复。
             if (ParryService.tryParry(player, event.getSource(), event.getEntity())) {
                 event.setCanceled(true);
+                // Non-players are not iterated by onServerTickEnd's player loop: queue them for deferred work.
+                // 非玩家不在 onServerTickEnd 的玩家循环里：把它们排进延迟执行集合。
+                // Added 2026-12-14 (round 11) / 2026-12-14 新增（第 11 轮）。
+                if (!(player instanceof ServerPlayer)) {
+                    PENDING_NON_PLAYERS.add(player);
+                }
                 EvasionAndParryStunt.LOG.debug(
                         "[EvasionAndParryStunt] parry cancelled damage src={} amount={} health={}",
                         event.getSource().getMsgId(), event.getAmount(), player.getHealth());
@@ -120,57 +149,49 @@ public final class ServerHandlers {
      */
     public static void onServerTickEnd(ServerTickEvent.Post event) {
         for (ServerPlayer player : event.getServer().getPlayerList().getPlayers()) {
-            CombatState st = player.getData(ModAttachments.COMBAT_STATE.get());
-            // Re-apply parried projectile velocities last, so vanilla's own post-hit deflection cannot
-            // send the projectile back into the player.
-            // 最后写回被弹反投射物的速度，避免原版自己的受击后偏转把投射物送回玩家身上。
-            // Added 2026-12-10 / 2026-12-10 新增。
-            if (!st.pendingDeflections.isEmpty()) {
-                for (var entry : st.pendingDeflections.entrySet().stream().toList()) {
-                    net.minecraft.world.entity.Entity entity = player.level().getEntity(entry.getKey());
-                    if (entity instanceof net.minecraft.world.entity.projectile.Projectile projectile) {
-                        projectile.setDeltaMovement(entry.getValue());
-                        projectile.hasImpulse = true;
-                    }
-                }
-                st.pendingDeflections.clear();
+            applyDeferredParry(player);
+        }
+        // Generalized 2026-12-14 (round 11): non-player actors that parried this tick get the same deferred work.
+        // 2026-12-14 泛化（第 11 轮）：本 tick 弹反过的非玩家行动者也执行同样的延迟工作。
+        if (!PENDING_NON_PLAYERS.isEmpty()) {
+            for (net.minecraft.world.entity.LivingEntity actor : java.util.List.copyOf(PENDING_NON_PLAYERS)) {
+                applyDeferredParry(actor);
             }
-            if (st.pendingCounters.isEmpty()) {
-                continue;
-            }
-            try {
-                for (net.minecraft.world.damagesource.DamageSource source : st.pendingCounters) {
-                    CounterService.counter(player, source);
-                }
-            } catch (Throwable t) {
-                EvasionAndParryStunt.LOG.error("[EvasionAndParryStunt] deferred counter threw", t);
-            } finally {
-                st.pendingCounters.clear();
-            }
+            PENDING_NON_PLAYERS.clear();
         }
     }
 
-    /**
-     * P1's public "this incoming damage was cancelled by someone" fact event: the roll-to-dodge trigger.
-     * Only cancellations made by P1's own i-frames count, so another mod's shield/creative cancellation
-     * cannot accidentally upgrade a roll.
-     * 监听 P1 的"这次来袭伤害被某人取消"事实事件，作为翻滚转闪避的触发点。
-     * 只认 P1 自己无敌帧造成的取消，避免别的模组的盾牌/创造模式取消误让我们升级成闪避。
-     *
-     * <p>Added 2026-12-14 (replaces sniffing {@code isCanceled()} at LOWEST).
-     * <p>2026-12-14 新增（取代在 LOWEST 里嗅探 {@code isCanceled()}）。
-     */
-    public static void onDamageCancelled(IncomingDamageCancelledEvent event) {
-        if (!(event.getEntity() instanceof ServerPlayer player)) {
+    /** Apply deferred parry work (deflections / counters) for one actor. / 为一个行动者执行延迟的弹反工作（偏转/反制）。 */
+    private static void applyDeferredParry(net.minecraft.world.entity.LivingEntity actor) {
+        if (actor == null || actor.level() == null) {
             return;
         }
-        if (!event.isByEvasionStuntCore()) {
+        CombatState st = actor.getData(ModAttachments.COMBAT_STATE.get());
+        // Re-apply parried projectile velocities last, so vanilla's own post-hit deflection cannot
+        // send the projectile back into the actor.
+        // 最后写回被弹反投射物的速度，避免原版自己的受击后偏转把投射物送回行动者身上。
+        // Added 2026-12-10 / 2026-12-10 新增。
+        if (!st.pendingDeflections.isEmpty()) {
+            for (var entry : st.pendingDeflections.entrySet().stream().toList()) {
+                net.minecraft.world.entity.Entity entity = actor.level().getEntity(entry.getKey());
+                if (entity instanceof net.minecraft.world.entity.projectile.Projectile projectile) {
+                    projectile.setDeltaMovement(entry.getValue());
+                    projectile.hasImpulse = true;
+                }
+            }
+            st.pendingDeflections.clear();
+        }
+        if (st.pendingCounters.isEmpty()) {
             return;
         }
         try {
-            RollService.convertToDodge(player);
+            for (net.minecraft.world.damagesource.DamageSource source : st.pendingCounters) {
+                CounterService.counter(actor, source);
+            }
         } catch (Throwable t) {
-            EvasionAndParryStunt.LOG.error("[EvasionAndParryStunt] dodge conversion threw", t);
+            EvasionAndParryStunt.LOG.error("[EvasionAndParryStunt] deferred counter threw", t);
+        } finally {
+            st.pendingCounters.clear();
         }
     }
 
@@ -180,15 +201,70 @@ public final class ServerHandlers {
      * 弹反的第二触发点：服务端开始使用盾牌（真正的"按下沿"，因为原版在物品已被使用时不会再开始）。
      */
     public static void onUseItemStart(LivingEntityUseItemEvent.Start event) {
-        if (!(event.getEntity() instanceof ServerPlayer player)) {
+        // Generalized 2026-12-14 (round 9): any LivingEntity raising a shield can open a parry window.
+        // 2026-12-14 泛化（第 9 轮）：任何举起盾牌的 LivingEntity 都可以开弹反窗口。
+        if (!(event.getEntity() instanceof net.minecraft.world.entity.LivingEntity entity)
+                || event.getEntity().level().isClientSide()) {
             return;
         }
         try {
             if (EquipUtil.isShield(event.getItem())) {
-                ParryService.openWindow(player);
+                ParryService.openWindow(entity);
             }
         } catch (Throwable t) {
             EvasionAndParryStunt.LOG.error("[EvasionAndParryStunt] use-item handler threw", t);
+        }
+    }
+
+    /**
+     * Drive state machines of non-player entities. Players are driven by {@link #onPlayerTick}.
+     * 驱动非玩家实体的状态机。玩家由 {@link #onPlayerTick} 驱动。
+     * Added 2026-12-14 (round 9) / 2026-12-14 新增（第 9 轮）。
+     */
+    public static void onEntityTickPre(net.neoforged.neoforge.event.tick.EntityTickEvent.Pre event) {
+        if (!(event.getEntity() instanceof net.minecraft.world.entity.LivingEntity entity)) {
+            return;
+        }
+        if (entity instanceof net.minecraft.world.entity.player.Player) {
+            return;
+        }
+        if (entity.level().isClientSide) {
+            return;
+        }
+        if (!entity.hasData(ModAttachments.COMBAT_STATE.get())) {
+            return;
+        }
+        try {
+            CombatState st = entity.getData(ModAttachments.COMBAT_STATE.get());
+            if (st.rolling) {
+                RollService.tick(entity);
+            }
+            if (entity.hasData(ModAttachments.COMBAT_STATE.get()) && st.parryWindowOpen) {
+                ParryService.tick(entity);
+            }
+        } catch (Throwable t) {
+            EvasionAndParryStunt.LOG.error("[EvasionAndParryStunt] entity tick handler threw", t);
+        }
+    }
+
+    /**
+     * Drop transient state when a living entity dies (non-player actors have no logout/clone event).
+     * 活体死亡时清理瞬时状态（非玩家没有离线/复制事件）。
+     * Added 2026-12-14 (round 9) / 2026-12-14 新增（第 9 轮）。
+     */
+    public static void onLivingDeath(net.neoforged.neoforge.event.entity.living.LivingDeathEvent event) {
+        if (!(event.getEntity() instanceof net.minecraft.world.entity.LivingEntity entity)) {
+            return;
+        }
+        if (entity.level().isClientSide || !entity.hasData(ModAttachments.COMBAT_STATE.get())) {
+            return;
+        }
+        try {
+            CombatState st = entity.getData(ModAttachments.COMBAT_STATE.get());
+            RollService.detach(entity, st);
+            ParryService.reset(st);
+        } catch (Throwable t) {
+            EvasionAndParryStunt.LOG.error("[EvasionAndParryStunt] death cleanup threw", t);
         }
     }
 
@@ -209,16 +285,24 @@ public final class ServerHandlers {
     public static void onPlayerLoggedOut(PlayerEvent.PlayerLoggedOutEvent event) {
         if (event.getEntity() instanceof ServerPlayer player) {
             CombatState st = player.getData(ModAttachments.COMBAT_STATE.get());
-            st.clearAction();
+            // Restore the raised STEP_HEIGHT base value before the player data is saved (2026-12-14 round 6).
+            // 在玩家数据保存前还原被提升的 STEP_HEIGHT 基础值（2026-12-14 第 6 轮）。
+            RollService.detach(player, st);
             ParryService.reset(st);
         }
     }
 
     /** Reset state when the player is cloned (death / dimension change). / 玩家被复制（死亡/换维度）时重置状态。 */
     public static void onPlayerClone(PlayerEvent.Clone event) {
+        // The old player's attributes are copied to the new one; put the step height back first.
+        // 旧玩家的属性会被复制给新玩家；先把步高还原。
+        if (event.getOriginal() instanceof ServerPlayer old) {
+            CombatState oldSt = old.getData(ModAttachments.COMBAT_STATE.get());
+            RollService.restoreStepHeight(old, oldSt);
+        }
         if (event.getEntity() instanceof ServerPlayer player) {
             CombatState st = player.getData(ModAttachments.COMBAT_STATE.get());
-            st.clearAction();
+            RollService.detach(player, st);
             ParryService.reset(st);
             st.rollReadyTick = 0L;
         }

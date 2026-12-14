@@ -54,12 +54,16 @@ public final class EvasionAndParryStunt {
         NeoForge.EVENT_BUS.addListener(EventPriority.LOWEST, true, ServerHandlers::onIncomingDamage);
         NeoForge.EVENT_BUS.addListener(ServerHandlers::onServerTickEnd);
         NeoForge.EVENT_BUS.addListener(ServerHandlers::onPlayerTick);
+        // Non-player actors (AI entities) are driven through the entity tick event, and cleaned up on death.
+        // 非玩家行动者（AI 实体）通过实体 tick 事件驱动，并在死亡时清理。
+        // Added 2026-12-14 (round 9) / 2026-12-14 新增（第 9 轮）。
+        NeoForge.EVENT_BUS.addListener(ServerHandlers::onEntityTickPre);
+        NeoForge.EVENT_BUS.addListener(ServerHandlers::onLivingDeath);
         NeoForge.EVENT_BUS.addListener(ServerHandlers::onUseItemStart);
-        // P1's new public fact event ("someone cancelled this incoming damage"), used for the roll-to-dodge
-        // conversion instead of sniffing isCanceled() at LOWEST.
-        // P1 新增的公开事实事件（"这次来袭伤害被取消"），用于翻滚转闪避，取代在 LOWEST 里嗅探 isCanceled()。
-        // Added 2026-12-14 / 2026-12-14 新增。
-        NeoForge.EVENT_BUS.addListener(ServerHandlers::onDamageCancelled);
+        // Removed 2026-12-14 (round 6): the roll-to-dodge conversion no longer listens to P1's cancelled-damage
+        // fact event; the judgment frames are vulnerable frames where P2 itself handles damage from other living entities.
+        // 2026-12-14 移除（第 6 轮）：翻滚转闪避不再监听 P1 的"伤害被取消"事实事件；判定帧是受击帧，
+        // 由 P2 自己处理来自其他活体的伤害。
         NeoForge.EVENT_BUS.addListener(ServerHandlers::onAttackEntity);
         NeoForge.EVENT_BUS.addListener(ServerHandlers::onPlayerLoggedOut);
         NeoForge.EVENT_BUS.addListener(ServerHandlers::onPlayerClone);

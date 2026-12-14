@@ -1,6 +1,7 @@
 {
-  "key.evasionandparrystunt.roll": "Roll (double tap)",
+  "key.evasionandparrystunt.roll": "Roll",
   "effect.evasionandparrystunt.stun": "Stunned",
   "sound.evasionandparrystunt.parry_weapon": "Parry (weapon clang)",
-  "sound.evasionandparrystunt.roll_end": "Roll ends"
+  "sound.evasionandparrystunt.roll_end": "Roll ends",
+  "sound.evasionandparrystunt.dodge_end": "Dodge ends"
 }

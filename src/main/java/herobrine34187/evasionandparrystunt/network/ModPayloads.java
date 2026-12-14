@@ -26,11 +26,13 @@ public final class ModPayloads {
         // Protocol history: 1 = roll/parry requests + motion, 2 = +firstPressAge,
         // 3 = +parry_fx (FOV punch), 4 = parry_fx removed again (the extra FOV scaling was dizzying;
         // P1's own parry FOV punch in data/evasionstuntcore/effects/parry_default.json is untouched),
-        // 5 = +stunt_pose (client-side pose animation broadcast, 2026-12-14), 6 = +pose variant.
+        // 5 = +stunt_pose (client-side pose animation broadcast, 2026-12-14), 6 = +pose variant,
+        // 7 = +firstPressYaw, 8 = motion parameters replace precomputed steps; firstPressAge removed.
         // 协议历史：1=翻滚/弹反请求+位移，2=+首按年龄，3=+parry_fx（FOV 冲击），
         // 4=再次移除 parry_fx（额外视场角缩放容易晕；P1 的 parry_default 里的 FOV 冲击原样保留），
-        // 5=+stunt_pose（客户端姿态动画广播，2026-12-14），6=+姿态变体。
-        PayloadRegistrar registrar = event.registrar("6");
+        // 5=+stunt_pose（客户端姿态动画广播，2026-12-14），6=+姿态变体，
+        // 7=+首按 yaw，8=位移改为参数下发（取代预计算步长）并移除首按年龄。
+        PayloadRegistrar registrar = event.registrar("8");
 
         registrar.playToServer(
                 RollRequestPayload.TYPE,
@@ -38,7 +40,7 @@ public final class ModPayloads {
                 (payload, context) -> context.enqueueWork(() -> {
                     if (context.player() instanceof ServerPlayer serverPlayer) {
                         RollService.requestRoll(serverPlayer, new Vec3(payload.dirX(), 0.0D, payload.dirZ()),
-                                payload.firstPressAge());
+                                payload.firstPressYaw());
                     }
                 })
         );
@@ -85,23 +87,14 @@ public final class ModPayloads {
      * <p>Added 2026-12-14.
      * <p>2026-12-14 新增。
      */
-    public static void sendPose(ServerPlayer player, StuntPosePayload payload) {
-        PacketDistributor.sendToPlayersTrackingEntityAndSelf(player, payload);
+    public static void sendPose(net.minecraft.world.entity.Entity entity, StuntPosePayload payload) {
+        // Entity overload since 2026-12-14 (round 9): non-player entities (AI maids etc.) broadcast their pose too.
+        // 2026-12-14（第 9 轮）改为 Entity 重载：非玩家实体（AI 女仆等）的 pose 也要广播。
+        PacketDistributor.sendToPlayersTrackingEntityAndSelf(entity, payload);
     }
 
-    /** Send a motion plan to one player. / 向单个玩家下发位移方案。 */
+    /** Send a motion payload to one player. / 向单个玩家下发位移包。 */
     public static void sendTo(ServerPlayer player, StuntMotionPayload payload) {
         PacketDistributor.sendToPlayer(player, payload);
-    }
-
-    /** Convenience wrapper used by the services. / 供各服务调用的便捷封装。 */
-    public static void sendMotion(ServerPlayer player, int mode, Vec3 dir, float[] steps, boolean lockInput) {
-        if (mode == StuntMotionPayload.MODE_STOP) {
-            sendTo(player, StuntMotionPayload.stop());
-            return;
-        }
-        sendTo(player, StuntMotionPayload.start((float) dir.x, (float) dir.z, lockInput, steps));
-        EvasionAndParryStunt.LOG.debug("[EvasionAndParryStunt] motion start for {} steps={} lockInput={}",
-                player.getGameProfile().getName(), steps.length, lockInput);
     }
 }

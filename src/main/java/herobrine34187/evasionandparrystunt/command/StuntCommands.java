@@ -3,7 +3,6 @@ package herobrine34187.evasionandparrystunt.command;
 import java.util.Locale;
 
 import com.mojang.brigadier.arguments.DoubleArgumentType;
-import com.mojang.brigadier.arguments.IntegerArgumentType;
 import com.mojang.brigadier.context.CommandContext;
 import com.mojang.brigadier.exceptions.CommandSyntaxException;
 
@@ -33,6 +32,10 @@ import net.neoforged.neoforge.event.RegisterCommandsEvent;
  *
  * <p>Created 2026-12-10; {@code config} added 2026-12-10 so every timing knob can be read back in game.
  * <p>2026-12-10 创建；同日新增 {@code config}，可在游戏内核对所有时间参数。
+ * <p>Changed 2026-12-14 (round 6): roll/dodge printed values follow the judgment/invuln + curve layout;
+ * {@code curve} takes a pre-action horizontal speed instead of initial/end speeds.
+ * <p>2026-12-14 变更（第 6 轮）：roll/dodge 打印改为判定帧/无敌帧 + 曲线的布局；
+ * {@code curve} 改为接受动作前水平速度。
  */
 public final class StuntCommands {
     private StuntCommands() {
@@ -44,69 +47,91 @@ public final class StuntCommands {
                 .then(Commands.literal("roll")
                         .executes(ctx -> roll(ctx.getSource(), null, false))
                         .then(Commands.literal("dodge").executes(ctx -> roll(ctx.getSource(), null, true)))
-                        .then(Commands.argument("target", EntityArgument.player())
-                                .executes(ctx -> roll(ctx.getSource(), EntityArgument.getPlayer(ctx, "target"), false))
+                        .then(Commands.argument("target", EntityArgument.entity())
+                                .executes(ctx -> roll(ctx.getSource(), EntityArgument.getEntity(ctx, "target"), false))
                                 .then(Commands.literal("dodge").executes(ctx ->
-                                        roll(ctx.getSource(), EntityArgument.getPlayer(ctx, "target"), true)))))
+                                        roll(ctx.getSource(), EntityArgument.getEntity(ctx, "target"), true)))))
                 .then(Commands.literal("parry")
-                        .executes(ctx -> parry(ctx.getSource())))
+                        .executes(ctx -> parry(ctx.getSource(), null))
+                        .then(Commands.argument("target", EntityArgument.entity())
+                                .executes(ctx -> parry(ctx.getSource(), EntityArgument.getEntity(ctx, "target")))))
                 .then(Commands.literal("state")
-                        .executes(ctx -> state(ctx.getSource())))
+                        .executes(ctx -> state(ctx.getSource(), null))
+                        .then(Commands.argument("target", EntityArgument.entity())
+                                .executes(ctx -> state(ctx.getSource(), EntityArgument.getEntity(ctx, "target")))))
                 .then(Commands.literal("config")
                         .executes(ctx -> config(ctx.getSource())))
                 .then(Commands.literal("curve")
-                        .executes(ctx -> curve(ctx.getSource(),
-                                EpsConfig.INSTANCE.dodgeDurationTicks.get(),
-                                EpsConfig.INSTANCE.dodgeInitialSpeed.get(),
-                                EpsConfig.INSTANCE.dodgeEndSpeed.get()))
-                        .then(Commands.argument("ticks", IntegerArgumentType.integer(1, 100))
-                                .executes(ctx -> curve(ctx.getSource(),
-                                        IntegerArgumentType.getInteger(ctx, "ticks"),
-                                        EpsConfig.INSTANCE.dodgeInitialSpeed.get(),
-                                        EpsConfig.INSTANCE.dodgeEndSpeed.get()))
-                                .then(Commands.argument("initialSpeed", DoubleArgumentType.doubleArg(0.05D, 2.0D))
-                                        .executes(ctx -> curve(ctx.getSource(),
-                                                IntegerArgumentType.getInteger(ctx, "ticks"),
-                                                DoubleArgumentType.getDouble(ctx, "initialSpeed"),
-                                                EpsConfig.INSTANCE.dodgeEndSpeed.get()))
-                                        .then(Commands.argument("endSpeed", DoubleArgumentType.doubleArg(0.0D, 2.0D))
-                                                .executes(ctx -> curve(ctx.getSource(),
-                                                        IntegerArgumentType.getInteger(ctx, "ticks"),
-                                                        DoubleArgumentType.getDouble(ctx, "initialSpeed"),
-                                                        DoubleArgumentType.getDouble(ctx, "endSpeed"))))))));
+                        .executes(ctx -> curve(ctx.getSource(), 0.2D))
+                        .then(Commands.argument("preSpeed", DoubleArgumentType.doubleArg(0.0D, 2.0D))
+                                .executes(ctx -> curve(ctx.getSource(), DoubleArgumentType.getDouble(ctx, "preSpeed"))))));
     }
 
-    /** Force a roll, optionally converting it into the dodge form immediately. / 强制翻滚，可选择立即转成闪避形态。 */
-    private static int roll(CommandSourceStack source, ServerPlayer target, boolean asDodge) {
-        ServerPlayer player = target;
-        if (player == null) {
+    /** Force a roll, optionally converting it into the dodge form immediately. Target may be any entity. / 强制翻滚，可选择立即转成闪避形态。目标可以是任意实体。 */
+    private static int roll(CommandSourceStack source, net.minecraft.world.entity.Entity target, boolean asDodge) {
+        net.minecraft.world.entity.LivingEntity player;
+        if (target == null) {
             try {
                 player = source.getPlayerOrException();
             } catch (CommandSyntaxException ex) {
                 source.sendFailure(Component.literal("roll needs a player (or run it with a target)"));
                 return 0;
             }
+        } else if (target instanceof net.minecraft.world.entity.LivingEntity living) {
+            player = living;
+        } else {
+            source.sendFailure(Component.literal("roll target must be a living entity"));
+            return 0;
         }
-        var dir = player.getLookAngle();
-        boolean started = RollService.requestRoll(player, dir, 0);
+        // Use the VIEW vector (head look), not getLookAngle(): the latter uses the body yaw for mobs, which is
+        // the torso facing rather than where the entity is actually looking (user report 2026-12-14).
+        // 用"视线方向"（头部朝向 getViewVector），而不是 getLookAngle()：后者对生物用的是躯干 yaw，
+        // 即躯干正面而不是真正看向的方向（用户 2026-12-14 反馈）。
+        // Changed 2026-12-14 (round 10) / 2026-12-14 变更（第 10 轮）。
+        var dir = player.getViewVector(1.0F);
+        boolean started = RollService.requestRoll(player, dir, player.getViewYRot(1.0F));
         if (!started) {
             source.sendFailure(Component.literal("roll refused (cooldown / already rolling / disabled)"));
             return 0;
         }
+        boolean converted = false;
         if (asDodge) {
-            RollService.convertToDodge(player);
+            converted = RollService.convertToDodge(player);
         }
-        source.sendSuccess(() -> Component.literal("roll started" + (asDodge ? " + converted to dodge" : "")
+        final boolean done = converted;
+        source.sendSuccess(() -> Component.literal("roll started" + (asDodge ? (done ? " + converted to dodge" : " (dodge conversion refused)") : "")
                 + " dir=" + dir), false);
         return 1;
     }
 
-    /** Force-open a parry window (still requires a parry-capable item). / 强制开启弹反窗口（仍需可用弹反装备）。 */
-    private static int parry(CommandSourceStack source) {
+    /** Resolve a command target: the executing player when target is null, otherwise a living entity. / 解析命令目标：无目标时取执行玩家，否则要求是活体。 */
+    private static net.minecraft.world.entity.LivingEntity resolveActor(CommandSourceStack source,
+                                                                       net.minecraft.world.entity.Entity target,
+                                                                       String commandName) throws CommandSyntaxException {
+        if (target == null) {
+            return source.getPlayerOrException();
+        }
+        if (target instanceof net.minecraft.world.entity.LivingEntity living) {
+            return living;
+        }
+        source.sendFailure(Component.literal(commandName + " target must be a living entity"));
+        return null;
+    }
+
+    /**
+     * Force-open a parry window (still requires a parry-capable item). Target may be any entity (generalized
+     * 2026-12-14 round 11 so maids and other mobs can parry without any AI changes).
+     * 强制开启弹反窗口（仍需可用弹反装备）。目标可以是任意实体（2026-12-14 第 11 轮泛化，女仆等生物无需 AI 改动即可弹反）。
+     * Changed 2026-12-14 (round 11) / 2026-12-14 变更（第 11 轮）。
+     */
+    private static int parry(CommandSourceStack source, net.minecraft.world.entity.Entity target) {
         try {
-            ServerPlayer player = source.getPlayerOrException();
-            EquipUtil.logParryEquipment(player);
-            boolean ok = ParryService.openWindow(player);
+            net.minecraft.world.entity.LivingEntity actor = resolveActor(source, target, "parry");
+            if (actor == null) {
+                return 0;
+            }
+            EquipUtil.logParryEquipment(actor);
+            boolean ok = ParryService.openWindow(actor);
             source.sendSuccess(() -> Component.literal(ok
                     ? "parry window opened"
                     : "parry window refused (equipment / cooldown / already open)"), false);
@@ -117,16 +142,23 @@ public final class StuntCommands {
         }
     }
 
-    /** Print the full combat state of the executing player. / 打印执行者的完整战斗状态。 */
-    private static int state(CommandSourceStack source) {
+    /** Print the full combat state of the executing player (or of the target entity). / 打印执行者（或目标实体）的完整战斗状态。 */
+    private static int state(CommandSourceStack source, net.minecraft.world.entity.Entity target) {
         try {
-            ServerPlayer player = source.getPlayerOrException();
+            net.minecraft.world.entity.LivingEntity player = resolveActor(source, target, "state");
+            if (player == null) {
+                return 0;
+            }
             CombatState st = player.getData(ModAttachments.COMBAT_STATE.get());
             long now = player.level().getGameTime();
             source.sendSuccess(() -> Component.literal("tick=" + now
                     + " rolling=" + st.rolling + " dodging=" + st.dodging
+                    + " invulnPhase=" + st.invulnPhase
+                    + " judgmentEnd=" + st.judgmentEndTick
                     + " actionEnd=" + st.actionEndTick + " rollReady=" + st.rollReadyTick), false);
-            source.sendSuccess(() -> Component.literal("parryOpen=" + st.parryWindowOpen
+            source.sendSuccess(() -> Component.literal("startY=" + st.startY
+                    + " stepHeightRaised=" + st.stepHeightRaised
+                    + " parryOpen=" + st.parryWindowOpen
                     + " parryEnd=" + st.parryWindowEndTick + " parryReady=" + st.parryReadyTick
                     + " spam=" + st.spamPenalty), false);
             source.sendSuccess(() -> Component.literal("invuln=" + InvulnerabilityApi.isInvulnerable(player)
@@ -145,22 +177,21 @@ public final class StuntCommands {
      * Print every effective timing/speed value, so a config edit can be verified in game.
      * 打印所有生效的时间/速度参数，便于在游戏内核对配置修改。
      *
-     * <p>Added 2026-12-10.
-     * <p>2026-12-10 新增。
+     * <p>Added 2026-12-10; updated 2026-12-14 (round 6).
+     * <p>2026-12-10 新增；2026-12-14 更新（第 6 轮）。
      */
     private static int config(CommandSourceStack source) {
         EpsConfig cfg = EpsConfig.INSTANCE;
-        source.sendSuccess(() -> Component.literal("roll: duration=" + cfg.rollDurationTicks.get()
+        source.sendSuccess(() -> Component.literal("roll: judgment=" + cfg.rollJudgmentTicks.get()
                 + " invuln=" + cfg.rollInvulnTicks.get()
                 + " cooldown=" + cfg.rollCooldownTicks.get()
-                + " distance=" + cfg.rollTotalDistance.get()
-                + " displaceInAir=" + cfg.rollDisplaceInAir.get()), false);
-        source.sendSuccess(() -> Component.literal("dodge: convertWindow=" + cfg.dodgeConvertWindowTicks.get()
-                + " duration=" + cfg.dodgeDurationTicks.get()
-                + " v0=" + cfg.dodgeInitialSpeed.get()
-                + " vEnd=" + cfg.dodgeEndSpeed.get()
-                + " maxTotal=" + cfg.dodgeMaxTotalDistance.get()
+                + " extraSpeed=" + cfg.rollExtraSpeed.get()), false);
+        source.sendSuccess(() -> Component.literal("dodge: duration=" + cfg.dodgeDurationTicks.get()
+                + " extraSpeed=" + cfg.dodgeExtraSpeed.get()
                 + " cooldown=" + cfg.dodgeCooldownTicks.get()), false);
+        source.sendSuccess(() -> Component.literal("ramp: deltaT=" + cfg.rampDeltaT.get()
+                + " deltaK=" + cfg.rampDeltaK.get() + " (blocks/s^2, per tick=" + (cfg.rampDeltaK.get() / 400.0D) + ")"),
+                false);
         source.sendSuccess(() -> Component.literal("parry: window=" + cfg.parryWindowTicks.get()
                 + " cooldown=" + cfg.parryCooldownTicks.get()
                 + " spamWindow=" + cfg.parrySpamWindowTicks.get()
@@ -177,12 +208,18 @@ public final class StuntCommands {
     }
 
     /**
-     * Print the computed dodge speed curve: v(t) for every tick plus the resulting total distance.
-     * 打印计算出的闪避速度曲线：逐 tick 的 v(t) 以及由此得到的总位移。
+     * Print the roll and dodge speed curves for a given horizontal speed before the action (blocks/tick).
+     * 打印给定动作前水平速度（格/tick）下的翻滚与闪避速度曲线。
      */
-    private static int curve(CommandSourceStack source, int ticks, double initialSpeed, double endSpeed) {
-        double maxTotal = EpsConfig.INSTANCE.dodgeMaxTotalDistance.get();
-        float[] steps = RollCurve.linearDecaySpeeds(initialSpeed, endSpeed, ticks, maxTotal);
+    private static int curve(CommandSourceStack source, double preSpeed) {
+        EpsConfig cfg = EpsConfig.INSTANCE;
+        printCurve(source, "roll", cfg.rollInvulnTicks.get(), cfg.rollExtraSpeed.get(), preSpeed);
+        printCurve(source, "dodge", cfg.dodgeDurationTicks.get(), cfg.dodgeExtraSpeed.get(), preSpeed);
+        return 1;
+    }
+
+    private static void printCurve(CommandSourceStack source, String name, int ticks, double extra, double preSpeed) {
+        float[] steps = RollCurve.linearDecaySpeeds(preSpeed + extra, preSpeed, ticks);
         double sum = 0.0D;
         StringBuilder sb = new StringBuilder();
         for (int i = 0; i < steps.length; i++) {
@@ -194,13 +231,9 @@ public final class StuntCommands {
             }
         }
         double total = sum;
-        double uncapped = RollCurve.linearDecayTotal(initialSpeed, endSpeed, ticks);
-        source.sendSuccess(() -> Component.literal("dodge speed curve ticks=" + ticks
-                + " v0=" + initialSpeed + " vEnd=" + endSpeed
-                + " total=" + String.format(Locale.ROOT, "%.3f", total)
-                + " (uncapped " + String.format(Locale.ROOT, "%.3f", uncapped)
-                + ", cap " + maxTotal + ")"), false);
+        source.sendSuccess(() -> Component.literal(name + " curve ticks=" + ticks
+                + " preSpeed=" + preSpeed + " extra=" + extra
+                + " total=" + String.format(Locale.ROOT, "%.3f", total)), false);
         source.sendSuccess(() -> Component.literal(sb.toString().trim()), false);
-        return 1;
     }
 }

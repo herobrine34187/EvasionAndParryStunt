@@ -14,13 +14,10 @@ import net.neoforged.neoforge.registries.DeferredRegister;
  * P2 自带的音效事件。{@code assets/evasionandparrystunt/sounds.json} 把它们重定向到原版音频，
  * 因此资源包可以只替换音频，不必改代码或数据包。
  *
- * <p>Deliberately only the sounds P1 does not provide:
- * roll start uses P1's {@code evasionstuntcore:roll} (big-fall thud), dodge start uses
- * {@code evasionstuntcore:dodge} (sweep), and shield/wood parry uses {@code evasionstuntcore:parry}
- * (vanilla shield block). P2 owns the roll/dodge END sound and the heavy-weapon parry sound.
- * 刻意只注册 P1 没有的：翻滚开始用 P1 的 {@code evasionstuntcore:roll}（高处落地闷响），
- * 闪避开始用 {@code evasionstuntcore:dodge}（横扫），木剑/盾弹反用 {@code evasionstuntcore:parry}
- * （原版盾牌格挡）。P2 自己拥有的是翻滚/闪避**结束**音与重武器弹反音。
+ * <p>Changed 2026-12-14 (round 6): roll i-frame start now uses a LOW fall (P1 roll sound), roll end a HIGH
+ * fall, dodge ends with a LOW fall — the dodge end sound got its own event.
+ * 2026-12-14 变更（第 6 轮）：翻滚无敌帧开头改用"低处摔落"（P1 的 roll 音），翻滚结束改为"高处摔落"，
+ * 闪避结束改为"低处摔落"——闪避结束音有了独立事件。
  *
  * <p>Created 2026-12-14.
  * <p>2026-12-14 创建。
@@ -32,8 +29,11 @@ public final class ModSounds {
     /** Heavy (non-wood, non-shield) weapon parry: default vanilla anvil landing. / 重武器弹反：默认原版铁砧落地。 */
     public static final Supplier<SoundEvent> PARRY_WEAPON = register("parry_weapon");
 
-    /** End of a roll or of a dodge's i-frames: default vanilla "landed from mid height". / 翻滚/闪避结束：默认原版中高度落地。 */
+    /** Roll end (invulnerable frames end): default vanilla high fall. / 翻滚结束（无敌帧结束）：默认原版高处摔落。 */
     public static final Supplier<SoundEvent> ROLL_END = register("roll_end");
+
+    /** Dodge end: default vanilla low fall. / 闪避结束：默认原版低处摔落。 */
+    public static final Supplier<SoundEvent> DODGE_END = register("dodge_end");
 
     private ModSounds() {
     }

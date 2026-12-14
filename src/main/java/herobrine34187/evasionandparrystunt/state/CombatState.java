@@ -29,18 +29,43 @@ public final class CombatState {
     /** Tick the current action started. / 当前动作起始刻。 */
     public long actionStartTick;
     /**
-     * Tick the player FIRST pressed the roll key. The dodge conversion window is measured here, because a
-     * double tap starts the action one or more ticks after the first press.
-     * 玩家**第一次**按下翻滚键的刻。闪避转化窗口从这里计时，因为双击会让动作比第一次按下晚若干 tick。
-     * Added 2026-12-10 / 2026-12-10 新增。
+     * Tick the roll's judgment frames end (invulnerable frames and the roll animation start).
+     * 翻滚判定帧结束刻（无敌帧与翻滚动画开始）。
+     * Added 2026-12-14 (round 6) / 2026-12-14 新增（第 6 轮）。
      */
-    public long rollKeyPressedTick;
+    public long judgmentEndTick;
+    /** True once the invulnerable phase of the current roll has started. / 当前翻滚是否已进入无敌帧阶段。 */
+    public boolean invulnPhase;
+    /**
+     * Collision-box bottom Y recorded at the judgment-frame start, used by the ramp rule.
+     * 判定帧开始时记录的碰撞箱底 Y，供坡道规则使用。
+     * Added 2026-12-14 (round 6) / 2026-12-14 新增（第 6 轮）。
+     */
+    public double startY;
+    /** Base value of {@code Attributes.STEP_HEIGHT} before the action raised it by 1. / 动作提升 1 格前的 STEP_HEIGHT 基础值。 */
+    public double savedStepHeightBase;
+    /** True while we raised the step height. / 当前是否由我们提升了步高。 */
+    public boolean stepHeightRaised;
     /** Tick the current action ends. / 当前动作结束刻。 */
     public long actionEndTick;
     /** Tick before which a new roll is refused. / 在此之前拒绝新的翻滚。 */
     public long rollReadyTick;
     /** Fixed horizontal direction of the action (normalized, zero when stationary). / 动作的水平方向（已归一化，原地时为零）。 */
     public Vec3 actionDir = Vec3.ZERO;
+    /**
+     * Server-side motion state for non-player entities (players are predicted on their own client).
+     * 非玩家实体的服务端位移状态（玩家由自己的客户端预测）。
+     * Added 2026-12-14 (round 9) / 2026-12-14 新增（第 9 轮）。
+     */
+    public final StuntMotion motion = new StuntMotion();
+    /**
+     * Player yaw at the FIRST roll-key press (the dodge variant is classified against it, user 2026-12-14).
+     * 第一次按下翻滚键时玩家的 yaw（闪避变体据此分类，用户 2026-12-14）。
+     * Added 2026-12-14 (round 3) / 2026-12-14 新增（第 3 轮）。
+     */
+    public float rollKeyPressedYaw;
+    /** True when the action started while the player was airborne (airborne = always the side variant). / 动作是否从空中开始（空中一律侧身变体）。 */
+    public boolean rollAirborne;
 
     /**
      * Pose the player had before we forced the "tucked" pose (vanilla {@code Pose.CROUCHING} dimensions).
@@ -50,8 +75,23 @@ public final class CombatState {
      * Added 2026-12-14 / 2026-12-14 新增。
      */
     public net.minecraft.world.entity.Pose savedPose = net.minecraft.world.entity.Pose.STANDING;
+    /**
+     * The forced pose ({@code Player#getForcedPose}) before the action forced the sneak box; usually null.
+     * 动作强制潜行碰撞箱之前的强制姿态（{@code Player#getForcedPose}），通常为 null。
+     * Added 2026-12-14 (round 8) / 2026-12-14 新增（第 8 轮）。
+     */
+    public net.minecraft.world.entity.Pose savedForcedPose;
     /** True while we are the ones who changed the pose. / 当前姿态是否由我们改动。 */
     public boolean poseOverridden;
+    /**
+     * Whether the player was sprinting when the action started. The forced crouch pose and the zeroed
+     * movement input both make vanilla cancel sprinting; this is restored when the action ends so the
+     * sprint state before and after a roll/dodge match (user report 2026-12-14).
+     * 动作开始时玩家是否在疾跑。强制潜行姿态与清零移动输入都会让原版取消疾跑；动作结束时据此恢复，
+     * 使翻滚/闪避前后疾跑状态一致（2026-12-14 用户反馈）。
+     * Added 2026-12-14 (round 2) / 2026-12-14 新增（第 2 轮）。
+     */
+    public boolean savedSprinting;
 
     // ---- parry ----
     public boolean parryWindowOpen;
@@ -101,9 +141,14 @@ public final class CombatState {
         rolling = false;
         dodging = false;
         actionStartTick = 0L;
+        judgmentEndTick = 0L;
         actionEndTick = 0L;
         actionDir = Vec3.ZERO;
+        invulnPhase = false;
+        startY = 0.0D;
+        motion.reset();
         poseOverridden = false;
+        savedSprinting = false;
     }
 
     /** Clear parry state. / 清理弹反状态。 */

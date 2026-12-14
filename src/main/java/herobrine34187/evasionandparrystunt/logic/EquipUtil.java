@@ -8,7 +8,7 @@ import herobrine34187.evasionandparrystunt.config.EpsConfig;
 import net.minecraft.core.component.DataComponents;
 import net.minecraft.resources.ResourceLocation;
 import net.minecraft.server.level.ServerLevel;
-import net.minecraft.server.level.ServerPlayer;
+import net.minecraft.world.entity.LivingEntity;
 import net.minecraft.tags.ItemTags;
 import net.minecraft.tags.TagKey;
 import net.minecraft.world.item.ItemStack;
@@ -131,7 +131,7 @@ public final class EquipUtil {
      * <p>The main-hand weapon route means a weapon works with an empty (or unrelated) off hand.
      * <p>"主手武器"这一路意味着副手为空（或持有无关物品）时武器同样可用。
      */
-    public static ItemStack findParryStack(ServerPlayer player) {
+    public static ItemStack findParryStack(LivingEntity player) {
         ItemStack main = player.getMainHandItem();
         if (isShield(main)) {
             return main;
@@ -154,7 +154,7 @@ public final class EquipUtil {
      * <p>Added 2026-12-10.
      * <p>2026-12-10 新增。
      */
-    public static void payParryCost(ItemStack stack, ServerPlayer player) {
+    public static void payParryCost(ItemStack stack, LivingEntity player) {
         if (stack.isEmpty()) {
             return;
         }
@@ -221,7 +221,7 @@ public final class EquipUtil {
     }
 
     /** Debug helper: log the parry equipment of a player. / 调试辅助：打印玩家的弹反装备。 */
-    public static void logParryEquipment(ServerPlayer player) {
+    public static void logParryEquipment(LivingEntity player) {
         ItemStack stack = findParryStack(player);
         EvasionAndParryStunt.LOG.debug("[EvasionAndParryStunt] parry stack='{}' shield={} weapon={} pay={}",
                 stack.isEmpty() ? "<none>" : stack.getHoverName().getString(),

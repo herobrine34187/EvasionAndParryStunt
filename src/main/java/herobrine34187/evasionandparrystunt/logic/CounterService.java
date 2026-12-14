@@ -33,7 +33,7 @@ public final class CounterService {
     private CounterService() {
     }
 
-    public static void counter(ServerPlayer defender, DamageSource source) {
+    public static void counter(LivingEntity defender, DamageSource source) {
         EpsConfig cfg = EpsConfig.INSTANCE;
         Entity direct = source.getDirectEntity();
         Entity attacker = source.getEntity();
@@ -128,9 +128,9 @@ public final class CounterService {
 
     /** Kept for P3: counters work on any LivingEntity defender. / 为 P3 保留：反制对任意 LivingEntity 防御者成立。 */
     public static void counterFor(LivingEntity defender, DamageSource source) {
-        if (defender instanceof ServerPlayer player) {
-            counter(player, source);
-        }
+        // Generalized 2026-12-14 (round 9): any LivingEntity defender.
+        // 2026-12-14 泛化（第 9 轮）：任意 LivingEntity 防御者。
+        counter(defender, source);
     }
 
     /** Helper for commands: current stun ticks of a mob. / 命令辅助：怪物的眩晕剩余刻数。 */

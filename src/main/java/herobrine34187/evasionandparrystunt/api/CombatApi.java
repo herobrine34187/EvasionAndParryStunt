@@ -4,7 +4,6 @@ import herobrine34187.evasionandparrystunt.logic.ParryService;
 import herobrine34187.evasionandparrystunt.logic.RollService;
 import herobrine34187.evasionandparrystunt.state.CombatState;
 import herobrine34187.evasionandparrystunt.state.ModAttachments;
-import net.minecraft.server.level.ServerPlayer;
 import net.minecraft.world.entity.LivingEntity;
 import net.minecraft.world.phys.Vec3;
 
@@ -50,14 +49,23 @@ public final class CombatApi {
     }
 
     /** Start a roll (server). Returns false when refused. / 开始翻滚（服务端）。被拒绝时返回 false。 */
-    public static boolean startRoll(ServerPlayer player, Vec3 dir) {
-        // No key press age here: API callers (commands, other mods) start the action immediately.
-        // 这里没有"按键年龄"：命令或其它模组调用时动作立即开始。
-        return RollService.requestRoll(player, dir, 0);
+    public static boolean startRoll(LivingEntity entity, Vec3 dir) {
+        // View yaw (head look for mobs, yRot for players) since 2026-12-14 round 10: body yaw is the torso facing.
+        // 2026-12-14 第 10 轮起改用视线 yaw（生物为头部朝向，玩家为 yRot）：躯干 yaw 只是躯干朝向。
+        return startRoll(entity, dir, entity.getViewYRot(1.0F));
+    }
+
+    /**
+     * Start a roll with an explicit facing at the trigger (AI callers such as TLM behaviors use this).
+     * 以显式朝向开始翻滚（TLM 行为等 AI 调用方使用）。
+     * Added 2026-12-14 (round 9) / 2026-12-14 新增（第 9 轮）。
+     */
+    public static boolean startRoll(LivingEntity entity, Vec3 dir, float yawAtTrigger) {
+        return RollService.requestRoll(entity, dir, yawAtTrigger);
     }
 
     /** Open a parry window (server). Returns false when refused. / 开启弹反窗口（服务端）。被拒绝时返回 false。 */
-    public static boolean openParryWindow(ServerPlayer player) {
-        return ParryService.openWindow(player);
+    public static boolean openParryWindow(LivingEntity entity) {
+        return ParryService.openWindow(entity);
     }
 }

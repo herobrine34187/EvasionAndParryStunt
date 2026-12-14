@@ -6,25 +6,23 @@ import net.minecraft.network.codec.StreamCodec;
 import net.minecraft.network.protocol.common.custom.CustomPacketPayload;
 
 /**
- * Server -&gt; client: start (or replace, or stop) the forced movement of a roll/dodge.
- * 服务端 -&gt; 客户端：开始（或替换、或停止）翻滚/闪避的强制位移。
+ * Server -&gt; client: parameters of a roll/dodge motion (the client builds the per-tick speed itself).
+ * 服务端 -&gt; 客户端：翻滚/闪避位移的参数（逐 tick 速度由客户端计算）。
  *
- * <p>The server computes the steps, so the client cannot invent displacement. The steps are sent
- * explicitly instead of as a formula to keep both sides byte-for-byte identical and to make the
- * curve tunable by config without a protocol change.
- * <p>步长由服务端计算，客户端不能自行生成位移。直接下发步长而不是公式，保证两端完全一致，
- * 且调曲线参数不需要改协议。
+ * <p>Why parameters instead of precomputed steps: the speed curve starts from the player's own horizontal
+ * speed at the end of the judgment frames, and the ramp rule needs the per-tick collision-box Y, so neither
+ * is known when the action starts. The client is the authority for its own movement anyway (vanilla
+ * movement is client-driven); the server only sends the numbers and keeps the action state.
+ * 用参数而不是预计算步长：速度曲线的起点是玩家自己的水平速度（判定帧结束/闪避触发时），坡道规则还要
+ * 逐 tick 的碰撞箱 Y，动作开始时都不知道。移动本来就是客户端驱动的，服务端只下发数值并维护动作状态。
  *
- * <p>{@code lockInput} distinguishes "no displacement because airborne" (steering stays vanilla)
- * from "roll in place" (steering is locked).
- * <p>{@code lockInput} 区分"空中无位移"（保留原版转向）与"原地翻滚"（锁转向）。
- *
- * <p>Created 2026-12-10; {@code lockInput} added 2026-12-10.
- * <p>2026-12-10 创建；2026-12-10 新增 {@code lockInput}。
+ * <p>Protocol 8 (2026-12-14, replaces the steps/lockInput form of protocol 1..7).
+ * <p>协议 8（2026-12-14，取代协议 1..7 的 steps/lockInput 形式）。
  */
-public record StuntMotionPayload(int mode, float dirX, float dirZ, boolean lockInput, float[] steps)
+public record StuntMotionPayload(int mode, int judgmentTicks, int movingTicks, float dirX, float dirZ,
+                                 float extraSpeed, int deltaT, double deltaKPerTick, boolean keepState)
         implements CustomPacketPayload {
-    /** Start/replace a movement. / 开始或替换位移。 */
+    /** Start (or replace, or upgrade) the motion. / 开始（或替换、或升级）位移。 */
     public static final int MODE_START = 0;
     /** Stop immediately. / 立即停止。 */
     public static final int MODE_STOP = 1;
@@ -32,41 +30,49 @@ public record StuntMotionPayload(int mode, float dirX, float dirZ, boolean lockI
     public static final CustomPacketPayload.Type<StuntMotionPayload> TYPE =
             new CustomPacketPayload.Type<>(EvasionAndParryStunt.rl("stunt_motion"));
 
-    private static final float[] EMPTY = new float[0];
-
     public static final StreamCodec<RegistryFriendlyByteBuf, StuntMotionPayload> STREAM_CODEC = StreamCodec.of(
             (buf, payload) -> {
                 buf.writeVarInt(payload.mode);
+                buf.writeVarInt(Math.max(0, payload.judgmentTicks));
+                buf.writeVarInt(Math.max(1, payload.movingTicks));
                 buf.writeFloat(payload.dirX);
                 buf.writeFloat(payload.dirZ);
-                buf.writeBoolean(payload.lockInput);
-                float[] steps = payload.steps == null ? EMPTY : payload.steps;
-                buf.writeVarInt(steps.length);
-                for (float step : steps) {
-                    buf.writeFloat(step);
-                }
+                buf.writeFloat(payload.extraSpeed);
+                buf.writeVarInt(Math.max(1, payload.deltaT));
+                buf.writeDouble(payload.deltaKPerTick);
+                buf.writeBoolean(payload.keepState);
             },
-            buf -> {
-                int mode = buf.readVarInt();
-                float dirX = buf.readFloat();
-                float dirZ = buf.readFloat();
-                boolean lockInput = buf.readBoolean();
-                int count = buf.readVarInt();
-                float[] steps = new float[Math.max(0, count)];
-                for (int i = 0; i < steps.length; i++) {
-                    steps[i] = buf.readFloat();
-                }
-                return new StuntMotionPayload(mode, dirX, dirZ, lockInput, steps);
-            }
+            buf -> new StuntMotionPayload(buf.readVarInt(), buf.readVarInt(), buf.readVarInt(),
+                    buf.readFloat(), buf.readFloat(), buf.readFloat(), buf.readVarInt(), buf.readDouble(),
+                    buf.readBoolean())
     );
 
-    /** Direction must already be normalized; zero-length means stationary. / 方向需已归一化；长度为零表示原地。 */
-    public static StuntMotionPayload start(float dirX, float dirZ, boolean lockInput, float[] steps) {
-        return new StuntMotionPayload(MODE_START, dirX, dirZ, lockInput, steps == null ? EMPTY : steps.clone());
+    /**
+     * A fresh action. {@code judgmentTicks} frames pass with no velocity change; then {@code movingTicks}
+     * frames of the speed curve. {@code deltaKPerTick} is already in blocks/tick^2.
+     * 全新的动作：{@code judgmentTicks} 个判定帧内不干预速度，然后 {@code movingTicks} 个 tick 的速度曲线。
+     * {@code deltaKPerTick} 已换算成 格/tick²。
+     */
+    public static StuntMotionPayload start(int judgmentTicks, int movingTicks, float dirX, float dirZ,
+                                           float extraSpeed, int deltaT, double deltaKPerTick) {
+        return new StuntMotionPayload(MODE_START, judgmentTicks, movingTicks, dirX, dirZ, extraSpeed,
+                deltaT, deltaKPerTick, false);
+    }
+
+    /**
+     * Upgrade a running roll's judgment phase into a dodge: no judgment frames, keep the client's
+     * startY / displacement verdict / ramp state from the interrupted judgment phase.
+     * 把进行中的翻滚判定帧升级为闪避：不再有判定帧，保留客户端在被打断的判定帧里记下的
+     * startY / 位移判定 / 坡道状态。
+     */
+    public static StuntMotionPayload converted(int movingTicks, float dirX, float dirZ, float extraSpeed,
+                                               int deltaT, double deltaKPerTick) {
+        return new StuntMotionPayload(MODE_START, 0, movingTicks, dirX, dirZ, extraSpeed, deltaT,
+                deltaKPerTick, true);
     }
 
     public static StuntMotionPayload stop() {
-        return new StuntMotionPayload(MODE_STOP, 0.0F, 0.0F, false, EMPTY);
+        return new StuntMotionPayload(MODE_STOP, 0, 1, 0.0F, 0.0F, 0.0F, 1, 0.0D, false);
     }
 
     @Override

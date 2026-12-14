@@ -1,97 +1,98 @@
-# EvasionAndParryStunt (P2)
+# EvasionAndParryStunt
 
-`evasionandparrystunt` — 建立在 **EvasionStuntCore（P1）** 之上的玩法模组：翻滚、受击转化闪避、弹反。
-Minecraft **1.21.1** / NeoForge **21.1.x** / Java **21**。
+`evasionandparrystunt` —— 建立在 **EvasionStuntCore（`evasionstuntcore`）** 之上的玩法模组：
+翻滚、受击转化闪避、弹反，以及面向其它生物（女仆等 `LivingEntity`）的初步兼容。
 
-> 需求与决策见 `..\DodgeTimeWarp\docs\doc3-evasionandparrystunt.md`（数值以该文档 §0 为准），
-> 构建/冒烟记录见 `..\DodgeTimeWarp\docs\doc7-p2-verification.md`。
+- Minecraft **1.21.1**
+- NeoForge **21.1.x**
+- Java **21**
+
+> `evasionstuntcore` 是硬依赖：它提供无敌帧机制、信号调度、特效/残影/破风渲染；
+> 本模组只做触发、状态机、时长、位移、耐久、反制与姿态状态广播。运行时两个模组必须同时安装。
+
+## 文档
+
+开发者文档位于 [`docs/`](docs/)：
+
+- [`docs/gameplay.md`](docs/gameplay.md) —— 玩法机制：翻滚（判定帧 + 无敌帧）、闪避转化、弹反、速度曲线与坡道、
+  姿态变体、音效与特效
+- [`docs/architecture.md`](docs/architecture.md) —— 代码架构：状态机、事件接线、网络协议、客户端预测与服务端驱动、对外 API
+- [`docs/configuration.md`](docs/configuration.md) —— 配置项与默认值、数据标签、调试命令
+- [`docs/compatibility.md`](docs/compatibility.md) —— 对任意生物（含 Touhou Little Maid 女仆）的支持现状与接入方式
 
 ## 玩法数值（默认）
 
-| 动作 | 时长 | 无敌 | 位移 | 冷却 |
+| 动作 | 判定 | 无敌/时长 | 位移 | 冷却 |
 |---|---|---|---|---|
-| 翻滚 | 10 tick | 前 8 tick | 3.5 格，匀速 | 10 tick（从动作结束起算） |
-| 受击转化闪避 | 16 tick | 全程 16 tick | 速度曲线 0.4→0.1 格/tick（≈4 格，软上限 10 格） | 4 tick |
-| 弹反 | 窗口 8 tick | — | — | 成功无冷却；自然到期 4 tick |
+| 翻滚 | 前 4 tick（不干预速度、无动画、可被受击转会闪避） | 12 tick | 速度曲线 `v_j + 0.25 → v_j`（线性；`v_j` 为判定帧结束时的水平速度） | 10 tick（动作结束起算） |
+| 受击转化闪避 | —（由翻滚判定帧内受击触发） | 16 tick（全程） | 速度曲线 `v_b + 0.8 → v_b`（线性；无总位移上限） | 4 tick（动作结束起算） |
+| 弹反 | 窗口 8 tick | — | — | 成功无冷却；窗口自然到期 4 tick |
 
-- 翻滚键：**左 Ctrl（6 tick 内双击）**；单击仍归原版疾跑。
-- 弹反键：**鼠标右键**，只在**举盾那一瞬间**开一个 8 tick 窗口（只狼式）；窗口内的物理伤害被取消并扣 2 耐久。
-  窗口内多次命中默认都算弹反（`parry.window_closes_on_success=false`）。
-- **武器也能弹反**：优先 `主手盾 → 副手盾 → 主手武器`；标签黑白名单在 `parry_weapons.*`
-  （`allow_any` 或 / `allow_all` 与 / `deny` 拒绝），默认放行 `#minecraft:swords`。
-  `unbreakable` 物品不掉耐久；既无 `unbreakable` 又无 `damage` 组件的物品不能弹反。
-- 武器弹反：**按下弹反键（开窗）时**就播原版**空挥**动画，没挡到也会挥；**不做额外视场角缩放**
-  （P1 `parry_default` 在弹反成功时的 FOV 冲击保持不变）。
-- 举盾**没有特效**；只有弹反成功才播 P1 的 `parry_default`（crit + 大环 + FOV）。
-- 翻滚前 6 tick 内被打中（伤害被 P1 无敌帧取消）→ 本次翻滚转为闪避，播放 P1 的 `dodge` 特效；
-  该 6 tick 从**第一次按下翻滚键**开始计。
-- 弹反弹射物：箭会被偏转并被挪出碰撞箱，且 20 tick 内无法再伤害弹反者。
-- 所有窗口/时长/速度都在配置里（`/evasionandparrystunt config` 可核对当前生效值）。
+- 位移判定（每个判定帧 tick）：`未在空中 && (按着方向键/有移动意图 || 水平速度 > 1e-4)`；
+  AI 生物的“移动意图” = 寻路进行中（`Mob.getNavigation().isInProgress()`）。
+  静止且无移动意图 → 原地侧身翻滚/闪避，不产生位移。
+- 玩家翻滚全程强制潜行碰撞箱（0.6×1.5、眼高 1.27，服务端与客户端都强制）；步高全程 +1 格。
+- 翻滚时只锁跳跃，其余移动输入保留；AI 生物在翻滚期间也保留自己的行走输入。
+- 翻滚键默认左 Ctrl（`input.roll_conflict_mode = NONE`，单按触发；可选 `DOUBLE_TAP` / `DISABLED`）。
+- 弹反：举盾或用可弹反武器按弹反键开窗；默认放行 `#minecraft:swords`，盾牌优先，标签与配置规则见
+  [`docs/configuration.md`](docs/configuration.md)。弹反成功取消伤害、扣耐久、触发反制
+  （近战怪物眩晕、玩家武器短时禁用、投射物偏转）。
+- 所有时长/速度/窗口/标签规则均可配置或数据包修改；`/evasionandparrystunt config` 可核对生效值。
 
 ## 构建
 
-硬前置：**EvasionStuntCore（P1）**。P1 必须先构建（P2 直接引用 P1 的 `build/libs/*.jar`）。
+依赖硬前置 **EvasionStuntCore**（先构建它；本模组构建时读取其构建产物，运行/开发环境会自动加入 classpath）。
 
 ```powershell
-& 'C:\Program Files\Gradle\gradle-9.5.1\bin\gradle.bat' build --profile --console=plain   # 在 ..\EvasionStuntCore
-& 'C:\Program Files\Gradle\gradle-9.5.1\bin\gradle.bat' build --profile --console=plain   # 在本目录
+# 在 EvasionStuntCore 项目目录
+gradle build --profile --console=plain
+# 在 EvasionAndParryStunt 项目目录
+gradle build --profile --console=plain
 ```
 
-产物：`build/libs/evasionandparrystunt-0.1.0.jar`（**运行时必须同时装 P1**）。
-开发环境运行（`runClient` / `runServer` / `runData`）已自动把 P1 放到 classpath。
+产物：`build/libs/evasionandparrystunt-<version>.jar`。开发任务：`runClient` / `runServer` / `runData`。
 
-## 配置
+## 命令
 
-`config/evasionandparrystunt-common.toml`：`roll.*` / `dodge.*` / `parry.*` / `parry_counters.*` / `input.*`
-（每个键都有中英双语注释；所有判定窗口与动作长度都在这里，改完保存即生效）。
+```text
+/evasionandparrystunt roll [dodge] [entity]
+/evasionandparrystunt parry [entity]
+/evasionandparrystunt state [entity]
+/evasionandparrystunt config
+/evasionandparrystunt curve [preSpeed]
+```
+
+`entity` 可为任意实体；非活体时报错。权限等级 2。
+
+## 对外接口（概览）
+
+- 服务端 API：`CombatApi.startRoll(LivingEntity, Vec3[, yawAtTrigger])`、`CombatApi.openParryWindow(LivingEntity)`、
+  `CombatApi.isActionActive/isDodging/isParryWindowOpen(LivingEntity)`。
+- 服务端逻辑钩子：`PoseAnimHooks.register(...)`（动作开始 / 每 tick / 闪避转换 / 结束）。
+- 客户端动画接口：`PoseAnimationApi.register(listener)`、`PoseAnimationApi.activeState(entity)`、
+  `PoseAnimationApi.progress(entity, partialTick)`；变体 `FORWARD` / `SIDE` / `FRONT` / `RIGHT` / `BACK` / `LEFT`。
+  动作期间玩家碰撞箱/眼高与相机倾角由本模组处理，接入方不要再改动。
+- 本模组**不渲染**姿态动画，只广播状态（动作、变体、时长、方向、是否由翻滚转化）。
+
+## 其它生物与女仆
+
+翻滚/闪避/弹反的核心逻辑、命令与 API 已对任意 `LivingEntity` 生效，包括：服务端速度曲线驱动、
+判定帧受击转闪避、弹反窗口/耐久/反制/投射物偏转、P1 特效广播、残影（通过实体自己的渲染器半透明绘制）。
+**女仆 AI（何时翻滚、何时弹反）尚未实现**，接入点与注意事项见 [`docs/compatibility.md`](docs/compatibility.md)。
 
 ## 数据包可改
 
-- `data/evasionandparrystunt/tags/damage_type/physical.json` — 哪些伤害算"物理"（弹反可取消）。
-- `data/evasionandparrystunt/tags/item/parry_weapons.json` — 哪些主手物品算"武器"。
-- 特效沿用 P1 的 `data/evasionstuntcore/effects/*.json`（`roll_default` / `dodge_default` / `parry_guard` / `parry_default`）。
+- `data/evasionandparrystunt/tags/damage_type/physical.json` —— 哪些伤害算“物理”（可被弹反取消）
+- `data/evasionandparrystunt/tags/item/parry_weapons.json` —— 哪些主手物品算“可弹反武器”
+- `data/evasionandparrystunt/tags/item/shield_sound_parry_items.json` —— 哪些非盾牌物品用盾牌弹反音
+- 特效规格位于 P1 的 `data/evasionstuntcore/effects/`（`roll_default` / `dodge_default` / `dodge_success` / `parry_default` / `parry_guard`）
 
-## 调试命令
+## 音效（可在资源包 `sounds.json` 替换，不必重新编译）
 
-```text
-/evasionandparrystunt roll [dodge] [target]
-/evasionandparrystunt parry
-/evasionandparrystunt state
-/evasionandparrystunt config
-/evasionandparrystunt curve [ticks] [initialSpeed] [endSpeed]
-```
-
-## 音效（均可在 `sounds.json` 里换音色，不必重编译）
-
-| 时刻 | 事件 id | 默认音频 |
+| 时刻 | 事件 id | 默认原版音源 |
 |---|---|---|
-| 翻滚开始 | `evasionstuntcore:roll`（P1） | 高处落地 |
-| 翻滚结束 / 闪避无敌结束 | `evasionandparrystunt:roll_end`（P2） | 中高度落地 |
-| 闪避开始 | `evasionstuntcore:dodge`（P1） | 横扫 |
-| 弹反：盾牌 / 木剑 | `evasionstuntcore:parry`（P1） | 原版盾牌格挡 |
-| 弹反：其它武器 | `evasionandparrystunt:parry_weapon`（P2） | 原版铁砧落地 |
-
-"木剑"由数据标签 `#evasionandparrystunt:shield_sound_parry_items` 决定（默认 `minecraft:wooden_sword`）；
-盾牌永远走盾牌音。**P2 与 P1 的 jar 必须同时更新**（P2 引用 P1 的新音效 id 与新事件）。
-
-## 动画接口（GeckoLib / 玩家模型替换）
-
-客户端注册一次即可拿到翻滚/闪避的状态与进度，**其它玩家的动作也会广播过来**：
-
-```java
-PoseAnimationApi.register(new PoseAnimationApi.Listener() { ... });   // 开始/结束
-PoseState state = PoseAnimationApi.activeState(player);               // 当前动作 + 变体
-float p = PoseAnimationApi.progress(player, partialTick);             // 0..1
-```
-
-变体 `state.variant()`：`FORWARD`（360° 前空翻，有方向翻滚）/ `SIDE`（原地、空中、侧身后复位）/
-`FRONT` / `RIGHT` / `BACK` / `LEFT`（闪避四向，按"面向 vs 移动方向"夹角由**服务端**判定）。
-动作期间 P2 自己会把碰撞箱换成团身尺寸（0.6×1.5，视角 −0.35 格）并做侧身/滑铲相机，接入方不要再动这两块。
-
-完整契约（时序、延迟、闪避替换翻滚、1.20.1 模型项目移植清单）见
-`..\DodgeTimeWarp\docs\doc8-animation-interface.md`；**翻滚 / 闪避姿态规格**（关键帧、翻转角、团身曲线、
-四种闪避姿态）见 `..\DodgeTimeWarp\docs\doc9-roll-animation-spec.md`。
-
-玩家模型姿态动画**没有实现**（P2 只提供状态与时间）。服务端逻辑侧另有
-`api/PoseAnimationHook` + `api/PoseAnimHooks`（`onRollStart` / `onRollTick` / `onDodgeConverted` / `onActionEnd`），
-给脚本、统计等非渲染用途使用；渲染请用上面的客户端接口。
+| 翻滚无敌帧开头 | `evasionstuntcore:roll` | `minecraft:entity.generic.small_fall` |
+| 翻滚结束 / 闪避无敌结束 | `evasionandparrystunt:roll_end` / `evasionandparrystunt:dodge_end` | `minecraft:entity.generic.big_fall` / `minecraft:entity.generic.small_fall` |
+| 闪避开始 | `evasionstuntcore:dodge` | `minecraft:entity.player.attack.sweep` |
+| 弹反（盾牌 / 木剑） | `evasionstuntcore:parry` | `minecraft:item.shield.block` |
+| 弹反（其它武器） | `evasionandparrystunt:parry_weapon` | `minecraft:block.anvil.land` |
