@@ -1,0 +1,63 @@
+package herobrine34187.evasionandparrystunt.api;
+
+import herobrine34187.evasionandparrystunt.logic.ParryService;
+import herobrine34187.evasionandparrystunt.logic.RollService;
+import herobrine34187.evasionandparrystunt.state.CombatState;
+import herobrine34187.evasionandparrystunt.state.ModAttachments;
+import net.minecraft.server.level.ServerPlayer;
+import net.minecraft.world.entity.LivingEntity;
+import net.minecraft.world.phys.Vec3;
+
+/**
+ * Public gameplay surface of P2, deliberately LivingEntity-friendly so P3 (maids) can reuse it.
+ * P2 的公开玩法接口，刻意面向 LivingEntity，方便 P3（女仆）复用。
+ *
+ * <p>Every "start" method is server-authoritative; nothing here may be called from the client.
+ * <p>所有 "start" 方法都是服务端权威；不得在客户端调用。
+ *
+ * <p>Created 2026-12-10.
+ * <p>2026-12-10 创建。
+ */
+public final class CombatApi {
+    private CombatApi() {
+    }
+
+    /** Whether a roll/dodge is running for the entity. / 该实体是否正在翻滚/闪避。 */
+    public static boolean isActionActive(LivingEntity entity) {
+        if (entity == null) {
+            return false;
+        }
+        CombatState st = entity.getData(ModAttachments.COMBAT_STATE.get());
+        return st.rolling && entity.level().getGameTime() < st.actionEndTick;
+    }
+
+    /** Whether the running action is the hit-converted dodge. / 当前动作是否是受击转化的闪避。 */
+    public static boolean isDodging(LivingEntity entity) {
+        if (entity == null) {
+            return false;
+        }
+        CombatState st = entity.getData(ModAttachments.COMBAT_STATE.get());
+        return st.rolling && st.dodging;
+    }
+
+    /** Whether an open parry window accepts damage. / 是否处于可接受伤害的弹反窗口。 */
+    public static boolean isParryWindowOpen(LivingEntity entity) {
+        if (entity == null) {
+            return false;
+        }
+        CombatState st = entity.getData(ModAttachments.COMBAT_STATE.get());
+        return st.parryWindowOpen && entity.level().getGameTime() <= st.parryWindowEndTick;
+    }
+
+    /** Start a roll (server). Returns false when refused. / 开始翻滚（服务端）。被拒绝时返回 false。 */
+    public static boolean startRoll(ServerPlayer player, Vec3 dir) {
+        // No key press age here: API callers (commands, other mods) start the action immediately.
+        // 这里没有"按键年龄"：命令或其它模组调用时动作立即开始。
+        return RollService.requestRoll(player, dir, 0);
+    }
+
+    /** Open a parry window (server). Returns false when refused. / 开启弹反窗口（服务端）。被拒绝时返回 false。 */
+    public static boolean openParryWindow(ServerPlayer player) {
+        return ParryService.openWindow(player);
+    }
+}

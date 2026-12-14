@@ -1,0 +1,20 @@
+{
+  "parry_weapon": {
+    "subtitle": "sound.evasionandparrystunt.parry_weapon",
+    "sounds": [
+      {
+        "name": "minecraft:block.anvil.land",
+        "type": "event"
+      }
+    ]
+  },
+  "roll_end": {
+    "subtitle": "sound.evasionandparrystunt.roll_end",
+    "sounds": [
+      {
+        "name": "minecraft:entity.generic.small_fall",
+        "type": "event"
+      }
+    ]
+  }
+}
